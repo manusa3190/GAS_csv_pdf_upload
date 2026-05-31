@@ -1,0 +1,20 @@
+{
+  "name": "gas_temp",
+  "version": "1.0.0",
+  "description": "Google Apps Script project (clasp)",
+  "private": true,
+  "scripts": {
+    "clasp:login": "clasp login",
+    "clasp:push": "clasp push",
+    "clasp:pull": "clasp pull",
+    "clasp:open": "clasp open-script",
+    "clasp:status": "clasp show-file-status"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@google/clasp": "^3.3.0"
+  }
+}

@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDF読み取り</title>
+  <?!= include('Stylesheet'); ?>
+</head>
+<body>
+  <div id="container">
+
+      <div id="toast" hidden>
+        <span id="toastMessage"></span>
+      </div>
+
+      <form id="form">
+
+        <!--PDFが未選択の時に表示される-->
+        <div id="picker">
+          <label for="pdf">PDFファイル</label>
+          <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" onchange="handlePreview()" required>
+        </div>
+
+        <!--PDFを選択した後に表示される-->
+        <div id="work" class="work-layout" hidden>
+          <!--パネル左側：PDFを選択した後に表示される-->
+          <section id="preview">
+            <span id="fileInfo"></span>
+            <div id="previewPages" class="panel-body"></div>
+          </section>
+
+          <!--パネル右側：読み取りボタンを押す前に表示される-->
+          <section id="read" hidden>
+            <button type="button" id="readButton" onclick="readPdf()">読み取り</button>
+          </section>
+
+          <!--パネル右側：読み取りボタンを押した後に表示される-->
+          <section id="edit" hidden>
+            <div class="panel-header">
+              <div>下記の内容を修正して保存してください</div>
+              <button type="button" id="editButton" onclick="saveRecord()">保存</button>
+            </div>
+
+            <div class="panel-body">
+              <ul id="fields"></ul>
+            </div>
+          </section>
+        </div>
+
+        <!--dataJsonを入れるための空箱-->
+        <input type="hidden" id="dataJson" name="dataJson">
+      </form>    
+  </div>
+
+
+  <script type="module">
+    // PDF.jsの読み込みはモジュールで行う必要がある
+    import * as pdfjsLib from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.7.284/build/pdf.worker.mjs';
+    window.pdfjsLib = pdfjsLib;
+  </script>
+
+  <script>
+    const $ = (selector)=> document.querySelector(selector);
+    const $$ = (selector)=> document.querySelectorAll(selector);
+
+    function googleScriptRun(functionName, params) {
+      return new Promise(function(resolve, reject) {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          [functionName](params);
+      });
+    }
+
+    const disableButtons= () => $$('button').forEach(button => button.disabled = true);
+    const enableButtons= () => $$('button').forEach(button => button.disabled = false);
+
+    // ステップを管理するオブジェクト。各ステップに応じて表示する要素を切り替える。
+    const useStep = {
+      _step: 'unselected',// unselected | preview | edit | saved
+      get step() {
+        return this._step;
+      },
+      set step(next) {
+        if(this._step === next) return;
+        this._step = next;
+
+        if(this._step === 'unselected') {
+          ['picker'].forEach(id=> $('#'+id).hidden = false);
+          ['work', 'read', 'edit'].forEach(id=> $('#'+id).hidden = true);
+        }else if(this._step === 'preview') {
+          ['work', 'preview', 'read'].forEach(id=> $('#'+id).hidden = false);
+          ['picker', 'edit'].forEach(id=> $('#'+id).hidden = true);
+        }else if(this._step === 'edit' || this._step === 'saved') {
+          ['work', 'preview', 'edit'].forEach(id=> $('#'+id).hidden = false);
+          ['picker', 'read'].forEach(id=> $('#'+id).hidden = true);
+        }
+      },
+    }
+
+    const useToast = {
+      _message: '',
+      set message(message) {
+        this._message = message;
+        $('#toast').hidden = !this._message;
+        $('#toastMessage').textContent = message;
+      }
+    }
+
+    const useData = {
+      _data:{},
+      get data() {
+        return this._data;
+      },
+      set data(data) {
+        this._data = data;
+      },
+      setFieldValue(key, value) {
+        this._data[key] = value;
+
+        const fieldElem = $(`#field-${key}`);
+
+        if (!fieldElem) {
+          useToast.message = `項目 ${key} がありません。`;
+          return;
+        }
+
+        fieldElem.querySelector('input').value = value;
+      }
+    }
+
+    //////////////////////////////////////////////////////////////
+    // 各ステップの処理
+    //////////////////////////////////////////////////////////////
+
+    /////////////
+    // Step: preview
+    /////////////
+
+    async function previewPdf(file) {
+      const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: previewPages.clientWidth / base.width });
+        const canvas = document.createElement('canvas');
+
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+
+        await page.render({
+          canvasContext: canvas.getContext('2d'),
+          viewport: viewport,
+        }).promise;
+
+        $('#previewPages').appendChild(canvas);
+      }
+
+      return pdf;
+    }
+
+    async function handlePreview() {
+      useToast.message = 'PDFを読み取り中...';
+      disableButtons();
+
+      try  {
+        useStep.step = 'preview';
+        const pdfFile = $('#pdf').files[0];
+        const pdf = await previewPdf(pdfFile);
+
+        $('#fileInfo').textContent =
+          `${pdfFile.name}（${pdf.numPages}ページ / ${Math.round(pdfFile.size / 1024)} KB）`;
+
+        useToast.message = '';
+
+      } 
+      catch (error) {
+        useToast.message = 'PDFの読み取りに失敗しました。';
+        console.log(error);
+        useStep.step = 'unselected';
+      } 
+      finally {
+        enableButtons();
+      }
+    }
+
+    /////////////
+    // Step: read
+    /////////////
+
+    async function readPdf() {
+
+      useToast.message = 'PDFを読み取り中...';
+      disableButtons();
+
+      try  {
+        const data = await googleScriptRun('readPdf', $('#form'));
+
+        // dataをfieldsに表示する。
+        Object.entries(data).forEach(([key, value]) => {
+          $('#fields').innerHTML += `
+            <li id="field-${key}">
+              <span>${key}</span>
+              <input type="text" 
+                value="${value}"
+                data-key="${key}" 
+                oninput="useData.setFieldValue(this.dataset.key, this.value)">
+            </li>
+          `;
+        });
+
+        useData.data = data;
+        useStep.step = 'edit';
+        useToast.message = '';
+      } 
+      catch (error) {
+        useToast.message = 'PDFの読み取りに失敗しました。';
+        console.log(error);
+        useStep.step = 'preview';
+      } 
+      finally {
+        enableButtons();
+      }
+    }
+
+    /////////////
+    // Step: save
+    /////////////
+
+    async function saveRecord() {
+      useToast.message = '保存中...';
+      disableButtons();
+
+      try {
+        // useData.dataをformに入れて、saveRecordに渡す。
+        // GASではblobを直接渡すことはできないので、dataJsonに文字列化して渡す。
+        $('#dataJson').value = JSON.stringify(useData.data);
+
+        const result = await googleScriptRun('saveRecord', $('#form'));
+
+        useToast.message = `保存完了 `
+
+        useStep.step = 'saved';
+      } 
+      catch (error) {
+        useToast.message = `保存失敗: ${error.message}`;
+        console.log(error);
+        useStep.step = 'edit';
+      } finally {
+        enableButtons();
+      }
+    }
+
+  </script>
+</body>
+</html>

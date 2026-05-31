@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CSV読み込み</title>
+  <?!= include('Stylesheet'); ?>
+  <!--Grid.jsのテーマを適用する。https://gridjs.io/docs/theme/mermaid-->
+  <link href="https://unpkg.com/gridjs/dist/theme/mermaid.min.css" rel="stylesheet" />
+  <style>
+    #rawPreview, #processSection, #resultSection {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    #rawPreview  { flex: 1 1 50%; }
+    #processSection, #resultSection { flex: 1 1 50%; }
+    #toast a { color: #1a56db; }
+    .gridjs-td,
+    .gridjs-th { padding: 1px 4px !important; font-size: 0.75rem !important; white-space: nowrap; line-height: 1.4 !important; }
+    .gridjs-tr { height: auto !important; }
+  </style>
+</head>
+<body>
+  <div id="container">
+
+    <div id="toast" hidden>
+      <span id="toastMessage"></span>
+    </div>
+
+    <form id="form">
+
+      <!--CSVが未選択の時に表示される-->
+      <div id="picker">
+        <label for="csv">CSVファイル</label>
+        <input id="csv" name="csv" type="file" accept=".csv,text/csv" onchange="handlePreview()" required>
+      </div>
+
+      <!--CSVを選択した後に表示される-->
+      <div id="work" class="work-layout" hidden>
+        <!--パネル左側：元データのプレビュー-->
+        <section id="rawPreview">
+          <div class="panel-header">
+            <div>元データ</div>
+            <span id="fileInfo"></span>
+          </div>
+          <div class="panel-body">
+            <div id="rawTable"></div>
+          </div>
+        </section>
+
+        <!--パネル右側：加工ボタンを押す前に表示される-->
+        <section id="processSection" hidden>
+          <button type="button" id="processButton" onclick="processCSV()">データ加工</button>
+        </section>
+
+        <!--パネル右側：加工ボタンを押した後に表示される-->
+        <section id="resultSection" hidden>
+          <div class="panel-header">
+            <div>加工結果</div>
+            <button type="button" id="saveButton" onclick="saveCSV()">保存</button>
+          </div>
+          <div class="panel-body">
+            <div id="processedTable"></div>
+          </div>
+        </section>
+      </div>
+
+      <input type="hidden" id="dataJson" name="dataJson" value="">
+    </form>
+  </div>
+
+  <!--表作成にGrid.jsを使用する。https://gridjs.io/docs/install-->
+  <script type="module">
+    import { Grid, html } from "https://unpkg.com/gridjs?module";
+    window.Grid = Grid;
+  </script>
+
+  <script>
+    const $ = (selector) => document.querySelector(selector);
+    const $$ = (selector) => document.querySelectorAll(selector);
+
+    function googleScriptRun(functionName, params) {
+      return new Promise(function(resolve, reject) {
+        google.script.run
+          .withSuccessHandler(resolve)
+          .withFailureHandler(reject)
+          [functionName](params);
+      });
+    }
+
+    const disableButtons = () => $$('button').forEach(button => button.disabled = true);
+    const enableButtons  = () => $$('button').forEach(button => button.disabled = false);
+
+    const useStep = {
+      _step: 'select',
+      get step() { return this._step; },
+      set step(next) {
+        if (this._step === next) return;
+        this._step = next;
+
+        if (this._step === 'select') {
+          ['picker'].forEach(id => $('#'+id).hidden = false);
+          ['work'].forEach(id => $('#'+id).hidden = true);
+        } else if (this._step === 'preview') {
+          ['work', 'processSection'].forEach(id => $('#'+id).hidden = false);
+          ['picker', 'resultSection'].forEach(id => $('#'+id).hidden = true);
+        } else if (this._step === 'result') {
+          ['work', 'resultSection'].forEach(id => $('#'+id).hidden = false);
+          ['picker', 'processSection'].forEach(id => $('#'+id).hidden = true);
+        }
+      }
+    }
+
+    const useToast = {
+      set message(message) {
+        $('#toast').hidden = !message;
+        $('#toastMessage').textContent = message;
+      }
+    }
+
+    const useData = {
+      _data: {headers: [], rows: []},
+      get headers() {
+        return this._data.headers;
+      },
+      set headers(headers) {
+        this._data.headers = headers;
+      },
+      get rows() {
+        return this._data.rows;
+      },
+      set rows(rows) {
+        this._data.rows = rows;
+      },
+      set items(items) {
+        this._data.headers = Object.keys(items[0]);
+        this._data.rows = items.map(item=> this._data.headers.map(header=> item[header]));
+      }
+    }
+
+    const truncate = cell => {
+      const s = String(cell ?? '');
+      return s.length > 15 ? s.slice(0, 15) + '…' : s;
+    };
+
+    async function handlePreview() {
+      useToast.message = 'ファイルを読み込み中...';
+      disableButtons();
+
+      try {
+        const file = $('#csv').files[0];
+        const text = await readText(file, 'Shift_JIS');
+        const allRows = text.split('\n').filter(line => line.trim()).map(line => line.split(','));
+        const headers = allRows[0] || [];
+        const dataRows = allRows.slice(1);
+
+        $('#rawTable').replaceChildren();
+        const grid = new Grid({ columns: headers.map(h => ({ name: h, formatter: truncate })), data: dataRows, search: true });
+        grid.render($('#rawTable'));
+
+        $('#fileInfo').textContent = `${file.name}（${dataRows.length}行 / ${Math.round(file.size / 1024)} KB）`;
+
+        useStep.step = 'preview';
+        useToast.message = '';
+      } catch (error) {
+        useToast.message = 'ファイルの読み込みに失敗しました。';
+        console.log(error);
+        useStep.step = 'select';
+      } finally {
+        enableButtons();
+      }
+    }
+
+    function readText(file, encoding) {
+      return new Promise(function(resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function() { resolve(reader.result); };
+        reader.onerror = reject;
+        reader.readAsText(file, encoding);
+      });
+    }
+
+    async function processCSV() {
+      useToast.message = 'データを加工中...';
+      disableButtons();
+
+      try {
+        const items = await googleScriptRun('processCSV', $('#form'));
+
+        useData.items = items;
+
+        $('#processedTable').replaceChildren();
+
+        const grid = new Grid({
+          // google.script.run由来の配列は別realm扱いで Grid.js の instanceof Array 判定を通らないため、ローカル配列に詰め替える。
+          data: Array.from(items, item => ({ ...item })),
+          search: true,
+        });
+        grid.render($('#processedTable'));
+
+        useStep.step = 'result';
+        useToast.message = 'データ加工が完了しました';
+      } catch (error) {
+        useToast.message = `加工失敗: ${error.message}`;
+        useStep.step = 'preview';
+      } finally {
+        enableButtons();
+      }
+    }
+
+    async function saveCSV() {
+      useToast.message = '保存中...';
+      disableButtons();
+
+      try {
+        $('#dataJson').value = JSON.stringify({headers: useData.headers, rows: useData.rows});
+        await googleScriptRun('saveCSV', $('#form'));
+
+        useToast.message = '保存完了';
+      } catch (error) {
+        useToast.message = `保存失敗: ${error.message}`;
+        console.log(error);
+      } finally {
+        enableButtons();
+      }
+    }
+
+  </script>
+</body>
+</html>
